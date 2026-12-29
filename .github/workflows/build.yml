@@ -181,6 +181,22 @@ jobs:
       - name: Build zram.ko
         run: |
           cd ~/OSS/common
+          echo "CONFIG_ZSMALLOC in .config:"
+          grep -E "^CONFIG_ZSMALLOC=" .config || echo "CONFIG_ZSMALLOC not set"
+          if ! grep -qP "\tzs_free\t" Module.symvers; then
+            echo "::warning::zs_free missing from Module.symvers; populating zsmalloc symbol placeholders for modpost (CRCs patched on-device by kopatch)"
+            make ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" M=drivers/block/zram modules || true
+            ZS_SYMS=$(nm -u drivers/block/zram/zram.o 2>/dev/null | awk '$1=="U"{print $2}' | grep '^zs_' | sort -u)
+            if [ -z "$ZS_SYMS" ]; then
+              ZS_SYMS="zs_free zs_map_object zs_unmap_object zs_malloc zs_get_total_pages zs_destroy_pool zs_create_pool zs_huge_class_size zs_compact zs_pool_stats zs_get_object_size"
+            fi
+            for sym in $ZS_SYMS; do
+              if ! grep -qP "\t${sym}\t" Module.symvers; then
+                printf '0x00000000\t%s\tmm/zsmalloc\tEXPORT_SYMBOL_GPL\n' "$sym" >> Module.symvers
+                echo "added symvers placeholder: $sym"
+              fi
+            done
+          fi
           make ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" M=drivers/block/zram modules
 
       - name: Verify output
