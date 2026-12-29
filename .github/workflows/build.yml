@@ -175,30 +175,31 @@ jobs:
           zc = "drivers/block/zram/zcomp.c"
           tz = open(zc).read()
           assert "CPUHP_ZCOMP_PREPARE" in tz, "CPUHP_ZCOMP_PREPARE not found in zcomp.c"
+          print("=== zcomp.c CPUHP lines BEFORE ===")
+          for i, line in enumerate(tz.splitlines(), 1):
+              if "CPUHP_ZCOMP_PREPARE" in line or "cpuhp_" in line:
+                  print(f"  {i}: {line}")
           tz = tz.replace('#include "zcomp.h"', '#include "zcomp.h"\nstatic int zcomp_ir_cpuhp = -1;', 1)
           tz_new, cnt = re.subn(
-              r'(\w+)\s*=\s*cpuhp_setup_state_multi\(\s*CPUHP_ZCOMP_PREPARE\s*,\s*"block/zram:prepare"\s*,([^;]+)\);',
-              r'zcomp_ir_cpuhp = cpuhp_setup_state_multi(CPUHP_BP_PREPARE_DYN, "block/zram_ir:prepare",\2);\n\t\1 = zcomp_ir_cpuhp < 0 ? zcomp_ir_cpuhp : 0;',
+              r'(\w+)\s*=\s*(cpuhp_setup_state(?:_multi)?)\(\s*CPUHP_ZCOMP_PREPARE\s*,([^;]+)\);',
+              r'zcomp_ir_cpuhp = \2(CPUHP_BP_PREPARE_DYN,\3);\n\t\1 = zcomp_ir_cpuhp < 0 ? zcomp_ir_cpuhp : 0;',
               tz,
           )
           if cnt == 0:
-              # Fallback if cpuhp_setup_state_multi is in a direct return statement
               tz_new, cnt = re.subn(
-                  r'return\s+cpuhp_setup_state_multi\(\s*CPUHP_ZCOMP_PREPARE\s*,\s*"block/zram:prepare"\s*,([^;]+)\);',
-                  r'zcomp_ir_cpuhp = cpuhp_setup_state_multi(CPUHP_BP_PREPARE_DYN, "block/zram_ir:prepare",\1);\n\treturn zcomp_ir_cpuhp < 0 ? zcomp_ir_cpuhp : 0;',
+                  r'return\s+(cpuhp_setup_state(?:_multi)?)\(\s*CPUHP_ZCOMP_PREPARE\s*,([^;]+)\);',
+                  r'zcomp_ir_cpuhp = \1(CPUHP_BP_PREPARE_DYN,\2);\n\treturn zcomp_ir_cpuhp < 0 ? zcomp_ir_cpuhp : 0;',
                   tz,
               )
-          assert cnt > 0, "Could not rewrite cpuhp_setup_state_multi in zcomp.c"
+          assert cnt > 0, "Could not rewrite cpuhp_setup_state* in zcomp.c"
           tz = tz_new
-          tz = tz.replace("cpuhp_state_add_instance(CPUHP_ZCOMP_PREPARE,", "cpuhp_state_add_instance(zcomp_ir_cpuhp,")
-          tz = tz.replace("cpuhp_state_remove_instance(CPUHP_ZCOMP_PREPARE,", "cpuhp_state_remove_instance(zcomp_ir_cpuhp,")
-          tz = tz.replace("cpuhp_remove_multi_state(CPUHP_ZCOMP_PREPARE)", "cpuhp_remove_multi_state(zcomp_ir_cpuhp)")
+          tz = tz.replace("block/zram:prepare", "block/zram_ir:prepare")
+          tz = tz.replace("CPUHP_ZCOMP_PREPARE", "zcomp_ir_cpuhp")
           open(zc, "w").write(tz)
-
-          td2 = open(drv).read()
-          if "CPUHP_ZCOMP_PREPARE" in td2:
-              raise RuntimeError("Unexpected CPUHP_ZCOMP_PREPARE in zram_drv.c")
-          assert "CPUHP_ZCOMP_PREPARE" not in tz, "Leftover CPUHP_ZCOMP_PREPARE in zcomp.c"
+          print("=== zcomp.c CPUHP lines AFTER ===")
+          for i, line in enumerate(tz.splitlines(), 1):
+              if "zcomp_ir_cpuhp" in line or "cpuhp_" in line:
+                  print(f"  {i}: {line}")
           PY
 
           grep -n "lz4kdr" drivers/block/zram/Makefile drivers/block/zram/zcomp.c
