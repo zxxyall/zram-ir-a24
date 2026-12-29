@@ -1,0 +1,207 @@
+name: Build zram.ko (ZRAM-IR v1.4 + LZ4KDR v1.5 / Galaxy A24)
+
+on:
+  push:
+    branches: ['main']
+    paths:
+      - 'a24_kernel.config'
+      - '0001-6.12.74-lz4kdr-v1.5.patch'
+      - '0001-6.12.74-zram-ir-v1.4.patch'
+      - '.github/workflows/build.yml'
+  workflow_dispatch:
+    inputs:
+      kernel_release:
+        description: "Exact uname -r of the phone"
+        required: false
+        default: "6.12.69-android16-6-abA245FXXSEGZK2-4k"
+      manifest_branch:
+        description: "AOSP kernel manifest branch"
+        required: false
+        default: "common-android16-6.12"
+      clang_version:
+        description: "AOSP prebuilt clang dir name"
+        required: false
+        default: "r536225"
+      refresh_symvers:
+        description: "Ignore cached Module.symvers and rebuild vmlinux"
+        type: boolean
+        required: false
+        default: false
+
+env:
+  GKI_MANIFEST_URL: https://android.googlesource.com/kernel/manifest
+  GKI_MANIFEST_BRANCH: ${{ inputs.manifest_branch || 'common-android16-6.12' }}
+  KERNEL_RELEASE: ${{ inputs.kernel_release || '6.12.69-android16-6-abA245FXXSEGZK2-4k' }}
+  CLANG_VERSION: ${{ inputs.clang_version || 'r536225' }}
+  KERNEL_CONFIG: a24_kernel.config
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - name: Checkout zram-ir-a24
+        uses: actions/checkout@v4
+        with:
+          path: zram-ir-a24
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+          df -h /
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            bc bison flex libssl-dev libelf-dev libdw-dev libncurses-dev \
+            dwarves lz4 zstd cpio rsync python3 binutils patch
+
+      - name: Install repo tool
+        run: |
+          curl -sSL https://storage.googleapis.com/git-repo-downloads/repo > /tmp/repo
+          chmod +x /tmp/repo
+          sudo mv /tmp/repo /usr/local/bin/repo
+
+      - name: Sync GKI common kernel + prebuilts
+        run: |
+          mkdir -p ~/OSS && cd ~/OSS
+          git config --global user.email "ci@example.com"
+          git config --global user.name "ci"
+          repo init --no-repo-verify \
+            -u "$GKI_MANIFEST_URL" -b "$GKI_MANIFEST_BRANCH" \
+            --repo-rev=main --depth=1
+          repo sync -j"$(nproc)" --no-tags --no-clone-bundle --current-branch -f
+          grep -m1 -E '^(VERSION|PATCHLEVEL|SUBLEVEL) ' ~/OSS/common/Makefile || true
+
+      - name: Locate clang prebuilt
+        run: |
+          CLANG_DIR=$(find "$HOME/OSS/prebuilts" -maxdepth 6 -type d \
+            -name "clang-${CLANG_VERSION}" -path "*linux-x86*" 2>/dev/null | head -1)
+          if [ -z "$CLANG_DIR" ]; then
+            CLANG_DIR=$(find "$HOME/OSS/prebuilts" -maxdepth 6 -type d \
+              -name 'clang-r*' -path '*linux-x86*' 2>/dev/null | sort -V | tail -1)
+            echo "::warning::clang-${CLANG_VERSION} not found; falling back to $CLANG_DIR"
+          fi
+          [ -x "$CLANG_DIR/bin/clang" ] || { echo "::error::No usable clang under $CLANG_DIR"; exit 1; }
+          echo "CLANG_BIN=$CLANG_DIR/bin" >> "$GITHUB_ENV"
+          echo "PATH=$CLANG_DIR/bin:$PATH" >> "$GITHUB_ENV"
+          "$CLANG_DIR/bin/clang" --version | head -1
+
+      - name: Apply LZ4KDR v1.5 + ZRAM-IR v1.4 patches
+        run: |
+          cd ~/OSS/common
+          patch -p1 --fuzz=3 < "$GITHUB_WORKSPACE/zram-ir-a24/0001-6.12.74-lz4kdr-v1.5.patch"
+          patch -p1 --fuzz=3 < "$GITHUB_WORKSPACE/zram-ir-a24/0001-6.12.74-zram-ir-v1.4.patch"
+
+          # Bundle lz4kdr_encode.c + lz4kdr_decode.c directly into zram.ko
+          # so zram.ko is a single self-contained module with no external lz4kdr_* deps.
+          python3 - << 'PY'
+          import re
+
+          # 1. Strip module_init / EXPORT_SYMBOL / MODULE_* from lz4kdr sources
+          #    so they don't collide with zram_drv.c's init_module().
+          for path in ("lib/lz4kdr/lz4kdr_encode.c", "lib/lz4kdr/lz4kdr_decode.c"):
+              txt = open(path).read()
+              txt = re.sub(r'^EXPORT_SYMBOL\([^)]+\);\s*\n?', '', txt, flags=re.M)
+              txt = re.sub(r'^MODULE_(LICENSE|AUTHOR|DESCRIPTION)\([^)]+\);\s*\n?', '', txt, flags=re.M)
+              txt = re.sub(r'^module_init\([^)]+\);\s*\n?', '', txt, flags=re.M)
+              open(path, "w").write(txt)
+
+          # 2. Prevent lib/lz4kdr from being built separately in vmlinux
+          mk_lib = "lib/Makefile"
+          txt_lib = open(mk_lib).read()
+          txt_lib = txt_lib.replace("obj-$(CONFIG_LZ4KDR_COMPRESS) += lz4kdr/\n", "")
+          txt_lib = txt_lib.replace("obj-$(CONFIG_LZ4KDR_DECOMPRESS) += lz4kdr/\n", "")
+          open(mk_lib, "w").write(txt_lib)
+
+          # 3. Compile lz4kdr objects directly into zram.ko
+          mk = "drivers/block/zram/Makefile"
+          txt = open(mk).read()
+          add = (
+              "\n# Self-contained LZ4KDR objects bundled into zram.ko\n"
+              "zram-y += ../../../lib/lz4kdr/lz4kdr_encode.o ../../../lib/lz4kdr/lz4kdr_decode.o\n"
+              "ccflags-y += -I$(src)/../../../lib/lz4kdr\n"
+          )
+          open(mk, "w").write(txt + add)
+          PY
+
+          grep -n "lz4kdr" drivers/block/zram/Makefile drivers/block/zram/zcomp.c
+
+      - name: Restore cached Module.symvers
+        id: symvers
+        if: ${{ !(inputs.refresh_symvers) }}
+        uses: actions/cache@v4
+        with:
+          path: ~/symvers
+          key: symvers-${{ env.GKI_MANIFEST_BRANCH }}-${{ hashFiles('zram-ir-a24/a24_kernel.config') }}-v1
+
+      - name: Configure kernel from A24 config
+        run: |
+          cd ~/OSS/common
+          cp "$GITHUB_WORKSPACE/zram-ir-a24/$KERNEL_CONFIG" .config
+          scripts/config --disable DEBUG_INFO_BTF --disable DEBUG_INFO_BTF_MODULES \
+            --disable RUST --disable TRIM_UNUSED_KSYMS --set-str UNUSED_KSYMS_WHITELIST "" \
+            --disable MODULE_SIG --disable MODULE_SIG_FORCE --set-str LOCALVERSION "-4k" \
+            -m ZRAM -e ZRAM_BACKEND_LZ4 -e ZRAM_BACKEND_ZSTD -e ZRAM_BACKEND_LZO \
+            -e ZRAM_BACKEND_LZ4KDR -e ZRAM_MULTI_COMP -e ZRAM_WRITEBACK -e ZRAM_ANDROID_IOCTL \
+            -d LZ4KDR_COMPRESS -d LZ4KDR_DECOMPRESS
+          make ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
+          grep -E "^(CONFIG_ZRAM|CONFIG_ZSMALLOC|CONFIG_MODVERSIONS|CONFIG_CFI_CLANG)=" .config
+
+      - name: Build vmlinux to obtain Module.symvers (cached afterwards)
+        if: ${{ steps.symvers.outputs.cache-hit != 'true' }}
+        run: |
+          cd ~/OSS/common
+          make ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" vmlinux
+          mkdir -p ~/symvers
+          if [ -f Module.symvers ]; then cp Module.symvers ~/symvers/Module.symvers
+          elif [ -f vmlinux.symvers ]; then cp vmlinux.symvers ~/symvers/Module.symvers
+          else echo "::error::No Module.symvers/vmlinux.symvers produced"; exit 1; fi
+          wc -l ~/symvers/Module.symvers
+
+      - name: modules_prepare + install Module.symvers
+        run: |
+          cd ~/OSS/common
+          make ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" modules_prepare
+          cp ~/symvers/Module.symvers Module.symvers
+          for s in register_sysctl unregister_sysctl_table proc_dou8vec_minmax; do
+            grep -P "\t$s\t" Module.symvers || echo "::warning::$s missing from Module.symvers"
+          done
+
+      - name: Force vermagic release to A24 uname -r
+        run: |
+          cd ~/OSS/common
+          printf '%s\n' "$KERNEL_RELEASE" > include/config/kernel.release
+          printf '#define UTS_RELEASE "%s"\n' "$KERNEL_RELEASE" > include/generated/utsrelease.h
+          cat include/generated/utsrelease.h
+
+      - name: Build zram.ko
+        run: |
+          cd ~/OSS/common
+          make ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" M=drivers/block/zram modules
+
+      - name: Verify output
+        run: |
+          KO="$HOME/OSS/common/drivers/block/zram/zram.ko"
+          test -f "$KO"
+          ls -lh "$KO"
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          cp "$KO" "$GITHUB_WORKSPACE/out/zram.ko"
+          VM=$(strings "$KO" | grep '^vermagic=' | head -1)
+          echo "$VM" | tee "$GITHUB_WORKSPACE/out/build-info.txt"
+          echo "expected release: $KERNEL_RELEASE" | tee -a "$GITHUB_WORKSPACE/out/build-info.txt"
+          case "$VM" in
+            "vermagic=$KERNEL_RELEASE "*) echo "vermagic matches A24!" ;;
+            *) echo "::error::vermagic mismatch"; exit 1 ;;
+          esac
+          strings "$KO" | grep -E "ZRAM Immediate Recompression|lz4kdr|zram_recomp_immediate" | head -n 20 || true
+
+      - name: Upload zram.ko artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: zram-ir-lz4kdr-ko
+          path: |
+            out/zram.ko
+            out/build-info.txt
