@@ -1,4 +1,4 @@
-name: Build zram.ko (ZRAM-IR v1.4 + LZ4KDR v1.5 / Galaxy A24)
+name: Build zram_ir.ko (side-by-side ZRAM-IR v1.4 + LZ4KDR v1.5 / A24)
 
 on:
   push:
@@ -128,7 +128,7 @@ jobs:
           open(mk, "w").write(txt + add)
 
           # 4. Replace sysctl (proc_dou8vec_minmax not exported on A24 6.12.69)
-          #    with module_param_named -> /sys/module/zram/parameters/zram_recomp_immediate
+          #    with module_param_named -> /sys/module/zram_ir/parameters/zram_recomp_immediate
           drv = "drivers/block/zram/zram_drv.c"
           td = open(drv).read()
           old_tbl = (
@@ -154,7 +154,21 @@ jobs:
           td = td.replace('\tzram_sysctl_table_header = register_sysctl("vm", zram_sysctl_table);\n', '', 1)
           td = td.replace('\tunregister_sysctl_table(zram_sysctl_table_header);\n', '', 1)
           td = td.replace('#include <linux/sysctl.h>\n', '', 1)
+          # 5. Rename module/class/blkdev/disk to zram_ir / zramir0 so stock zram.ko
+          #    can stay loaded (dormant) and Samsung's permanent android_rvh hook never crashes.
+          td = td.replace('"zram-control"', '"zram-ir-control"')
+          td = td.replace('register_blkdev(0, "zram")', 'register_blkdev(0, "zramir")')
+          td = td.replace('"zram%d"', '"zramir%d"')
+          td = td.replace('debugfs_create_dir("zram"', 'debugfs_create_dir("zram_ir"')
+          td = td.replace('printk(KERN_INFO "zram:', 'printk(KERN_INFO "zram_ir:')
+          td = td.replace('pr_info("zram:', 'pr_info("zram_ir:')
           open(drv, "w").write(td)
+
+          # Rename output module in Makefile: zram.ko -> zram_ir.ko
+          mk_txt = open(mk).read()
+          mk_txt = re.sub(r'\bzram\.o\b', 'zram_ir.o', mk_txt)
+          mk_txt = re.sub(r'\bzram-([y\$\(])', r'zram_ir-\1', mk_txt)
+          open(mk, "w").write(mk_txt)
           PY
 
           grep -n "lz4kdr" drivers/block/zram/Makefile drivers/block/zram/zcomp.c
@@ -205,7 +219,7 @@ jobs:
           printf '#define UTS_RELEASE "%s"\n' "$KERNEL_RELEASE" > include/generated/utsrelease.h
           cat include/generated/utsrelease.h
 
-      - name: Build zram.ko
+      - name: Build zram_ir.ko
         run: |
           cd ~/OSS/common
           echo "CONFIG_ZSMALLOC in .config:"
@@ -213,7 +227,7 @@ jobs:
           if ! grep -qP "\tzs_free\t" Module.symvers; then
             echo "::warning::zs_free missing from Module.symvers; populating zsmalloc symbol placeholders for modpost (CRCs patched on-device by kopatch)"
             make ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" M=drivers/block/zram modules || true
-            ZS_SYMS=$(nm -u drivers/block/zram/zram.o 2>/dev/null | awk '$1=="U"{print $2}' | grep '^zs_' | sort -u)
+            ZS_SYMS=$(nm -u drivers/block/zram/zram_ir.o 2>/dev/null | awk '$1=="U"{print $2}' | grep '^zs_' | sort -u)
             if [ -z "$ZS_SYMS" ]; then
               ZS_SYMS="zs_free zs_map_object zs_unmap_object zs_malloc zs_get_total_pages zs_destroy_pool zs_create_pool zs_huge_class_size zs_compact zs_pool_stats zs_get_object_size"
             fi
@@ -235,11 +249,11 @@ jobs:
 
       - name: Verify output
         run: |
-          KO="$HOME/OSS/common/drivers/block/zram/zram.ko"
+          KO="$HOME/OSS/common/drivers/block/zram/zram_ir.ko"
           test -f "$KO"
           ls -lh "$KO"
           mkdir -p "$GITHUB_WORKSPACE/out"
-          cp "$KO" "$GITHUB_WORKSPACE/out/zram.ko"
+          cp "$KO" "$GITHUB_WORKSPACE/out/zram_ir.ko"
           VM=$(strings "$KO" | grep '^vermagic=' | head -1)
           echo "$VM" | tee "$GITHUB_WORKSPACE/out/build-info.txt"
           echo "expected release: $KERNEL_RELEASE" | tee -a "$GITHUB_WORKSPACE/out/build-info.txt"
@@ -249,10 +263,10 @@ jobs:
           esac
           strings "$KO" | grep -E "ZRAM Immediate Recompression|lz4kdr|zram_recomp_immediate" | head -n 20 || true
 
-      - name: Upload zram.ko artifact
+      - name: Upload zram_ir.ko artifact
         uses: actions/upload-artifact@v4
         with:
           name: zram-ir-lz4kdr-ko
           path: |
-            out/zram.ko
+            out/zram_ir.ko
             out/build-info.txt
