@@ -126,6 +126,35 @@ jobs:
               "ccflags-y += -I$(src)/../../../lib/lz4kdr\n"
           )
           open(mk, "w").write(txt + add)
+
+          # 4. Replace sysctl (proc_dou8vec_minmax not exported on A24 6.12.69)
+          #    with module_param_named -> /sys/module/zram/parameters/zram_recomp_immediate
+          drv = "drivers/block/zram/zram_drv.c"
+          td = open(drv).read()
+          old_tbl = (
+              "static struct ctl_table zram_sysctl_table[] = {\n"
+              "\t{\n"
+              "\t\t.procname\t= \"zram_recomp_immediate\",\n"
+              "\t\t.data\t\t= &sysctl_zram_recomp_immediate,\n"
+              "\t\t.maxlen\t\t= sizeof(u8),\n"
+              "\t\t.mode\t\t= 0644,\n"
+              "\t\t.proc_handler\t= proc_dou8vec_minmax,\n"
+              "\t\t.extra1\t\t= SYSCTL_ZERO,\n"
+              "\t\t.extra2\t\t= SYSCTL_THREE,\n"
+              "\t},\n"
+              "};\n"
+              "static struct ctl_table_header *zram_sysctl_table_header;"
+          )
+          new_tbl = (
+              "module_param_named(zram_recomp_immediate, sysctl_zram_recomp_immediate, byte, 0644);\n"
+              "MODULE_PARM_DESC(zram_recomp_immediate, \"Max priority for immediate recompression (0-3, default 1)\");"
+          )
+          assert old_tbl in td, "zram_sysctl_table block not found"
+          td = td.replace(old_tbl, new_tbl, 1)
+          td = td.replace('\tzram_sysctl_table_header = register_sysctl("vm", zram_sysctl_table);\n', '', 1)
+          td = td.replace('\tunregister_sysctl_table(zram_sysctl_table_header);\n', '', 1)
+          td = td.replace('#include <linux/sysctl.h>\n', '', 1)
+          open(drv, "w").write(td)
           PY
 
           grep -n "lz4kdr" drivers/block/zram/Makefile drivers/block/zram/zcomp.c
@@ -167,9 +196,7 @@ jobs:
           cd ~/OSS/common
           make ARCH=arm64 LLVM=1 LLVM_IAS=1 -j"$(nproc)" modules_prepare
           cp ~/symvers/Module.symvers Module.symvers
-          for s in register_sysctl unregister_sysctl_table proc_dou8vec_minmax; do
-            grep -P "\t$s\t" Module.symvers || echo "::warning::$s missing from Module.symvers"
-          done
+          wc -l Module.symvers
 
       - name: Force vermagic release to A24 uname -r
         run: |
