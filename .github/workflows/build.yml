@@ -170,36 +170,53 @@ jobs:
           mk_txt = re.sub(r'\bzram-([y\$\(])', r'zram_ir-\1', mk_txt)
           open(mk, "w").write(mk_txt)
 
-          # 6. Replace fixed CPUHP_ZCOMP_PREPARE with dynamic CPUHP_BP_PREPARE_DYN
-          #    so stock zram.ko and zram_ir.ko don't collide with -EBUSY.
-          zc = "drivers/block/zram/zcomp.c"
-          tz = open(zc).read()
-          assert "CPUHP_ZCOMP_PREPARE" in tz, "CPUHP_ZCOMP_PREPARE not found in zcomp.c"
-          print("=== zcomp.c CPUHP lines BEFORE ===")
-          for i, line in enumerate(tz.splitlines(), 1):
-              if "CPUHP_ZCOMP_PREPARE" in line or "cpuhp_" in line:
-                  print(f"  {i}: {line}")
-          tz = tz.replace('#include "zcomp.h"', '#include "zcomp.h"\nstatic int zcomp_ir_cpuhp = -1;', 1)
-          tz_new, cnt = re.subn(
-              r'(\w+)\s*=\s*(cpuhp_setup_state(?:_multi)?)\(\s*CPUHP_ZCOMP_PREPARE\s*,([^;]+)\);',
-              r'zcomp_ir_cpuhp = \2(CPUHP_BP_PREPARE_DYN,\3);\n\t\1 = zcomp_ir_cpuhp < 0 ? zcomp_ir_cpuhp : 0;',
-              tz,
-          )
-          if cnt == 0:
-              tz_new, cnt = re.subn(
-                  r'return\s+(cpuhp_setup_state(?:_multi)?)\(\s*CPUHP_ZCOMP_PREPARE\s*,([^;]+)\);',
-                  r'zcomp_ir_cpuhp = \1(CPUHP_BP_PREPARE_DYN,\2);\n\treturn zcomp_ir_cpuhp < 0 ? zcomp_ir_cpuhp : 0;',
-                  tz,
+          # 6. Replace fixed CPUHP_ZCOMP_PREPARE across drivers/block/zram/*.[ch]
+          #    with dynamic CPUHP_BP_PREPARE_DYN so stock zram.ko and zram_ir.ko
+          #    don't collide with -EBUSY.
+          import glob
+          setup_total = 0
+          for fpath in sorted(glob.glob("drivers/block/zram/*.[ch]")):
+              t = open(fpath).read()
+              if "CPUHP_ZCOMP_PREPARE" not in t:
+                  continue
+              print(f"=== {fpath} CPUHP lines BEFORE ===")
+              for i, line in enumerate(t.splitlines(), 1):
+                  if "CPUHP_ZCOMP_PREPARE" in line or "cpuhp_" in line:
+                      print(f"  {i}: {line}")
+              t_new, cnt = re.subn(
+                  r'(\w+)\s*=\s*(cpuhp_setup_state(?:_multi)?)\(\s*CPUHP_ZCOMP_PREPARE\s*,([^;]+)\);',
+                  r'zcomp_ir_cpuhp = \2(CPUHP_BP_PREPARE_DYN,\3);\n\t\1 = zcomp_ir_cpuhp < 0 ? zcomp_ir_cpuhp : 0;',
+                  t,
               )
-          assert cnt > 0, "Could not rewrite cpuhp_setup_state* in zcomp.c"
-          tz = tz_new
-          tz = tz.replace("block/zram:prepare", "block/zram_ir:prepare")
-          tz = tz.replace("CPUHP_ZCOMP_PREPARE", "zcomp_ir_cpuhp")
-          open(zc, "w").write(tz)
-          print("=== zcomp.c CPUHP lines AFTER ===")
-          for i, line in enumerate(tz.splitlines(), 1):
-              if "zcomp_ir_cpuhp" in line or "cpuhp_" in line:
-                  print(f"  {i}: {line}")
+              if cnt == 0:
+                  t_new, cnt = re.subn(
+                      r'return\s+(cpuhp_setup_state(?:_multi)?)\(\s*CPUHP_ZCOMP_PREPARE\s*,([^;]+)\);',
+                      r'zcomp_ir_cpuhp = \1(CPUHP_BP_PREPARE_DYN,\2);\n\treturn zcomp_ir_cpuhp < 0 ? zcomp_ir_cpuhp : 0;',
+                      t,
+                  )
+              setup_total += cnt
+              t = t_new
+              t = t.replace("block/zram:prepare", "block/zram_ir:prepare")
+              t = t.replace("CPUHP_ZCOMP_PREPARE", "zcomp_ir_cpuhp")
+              open(fpath, "w").write(t)
+          assert setup_total > 0, "No cpuhp_setup_state* found in drivers/block/zram/"
+
+          # Define once in zcomp.c and declare extern in every other file using it
+          zc = "drivers/block/zram/zcomp.c"
+          tzc = open(zc).read()
+          tzc = tzc.replace('#include "zcomp.h"', '#include "zcomp.h"\nint zcomp_ir_cpuhp = -1;', 1)
+          open(zc, "w").write(tzc)
+
+          for fpath in sorted(glob.glob("drivers/block/zram/*.c")):
+              if fpath == zc:
+                  continue
+              t = open(fpath).read()
+              if "zcomp_ir_cpuhp" in t:
+                  t = t.replace('#include "zcomp.h"', '#include "zcomp.h"\nextern int zcomp_ir_cpuhp;', 1)
+                  if "extern int zcomp_ir_cpuhp;" not in t:
+                      t = t.replace('#include "zram_drv.h"', '#include "zram_drv.h"\nextern int zcomp_ir_cpuhp;', 1)
+                  open(fpath, "w").write(t)
+          print(f"CPUHP rewrite OK: setup_total={setup_total}")
           PY
 
           grep -n "lz4kdr" drivers/block/zram/Makefile drivers/block/zram/zcomp.c
