@@ -136,7 +136,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/symvers
-          key: symvers-${{ env.GKI_MANIFEST_BRANCH }}-${{ hashFiles('zram-ir-a24/a24_kernel.config') }}-v1
+          key: symvers-${{ env.GKI_MANIFEST_BRANCH }}-${{ hashFiles('zram-ir-a24/a24_kernel.config') }}-v2
 
       - name: Configure kernel from A24 config
         run: |
@@ -145,7 +145,7 @@ jobs:
           scripts/config --disable DEBUG_INFO_BTF --disable DEBUG_INFO_BTF_MODULES \
             --disable RUST --disable TRIM_UNUSED_KSYMS --set-str UNUSED_KSYMS_WHITELIST "" \
             --disable MODULE_SIG --disable MODULE_SIG_FORCE --set-str LOCALVERSION "-4k" \
-            -m ZRAM -e ZRAM_BACKEND_LZ4 -e ZRAM_BACKEND_ZSTD -e ZRAM_BACKEND_LZO \
+            -e ZSMALLOC -m ZRAM -e ZRAM_BACKEND_LZ4 -e ZRAM_BACKEND_ZSTD -e ZRAM_BACKEND_LZO \
             -e ZRAM_BACKEND_LZ4KDR -e ZRAM_MULTI_COMP -e ZRAM_WRITEBACK -e ZRAM_ANDROID_IOCTL \
             -d LZ4KDR_COMPRESS -d LZ4KDR_DECOMPRESS
           make ARCH=arm64 LLVM=1 LLVM_IAS=1 olddefconfig
