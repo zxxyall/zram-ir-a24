@@ -107,6 +107,7 @@ jobs:
               txt = re.sub(r'^EXPORT_SYMBOL\([^)]+\);\s*\n?', '', txt, flags=re.M)
               txt = re.sub(r'^MODULE_(LICENSE|AUTHOR|DESCRIPTION)\([^)]+\);\s*\n?', '', txt, flags=re.M)
               txt = re.sub(r'^module_init\([^)]+\);\s*\n?', '', txt, flags=re.M)
+              txt = txt.replace('static int __init lz4kdr_init(void)', 'static int __init __maybe_unused lz4kdr_init(void)')
               open(path, "w").write(txt)
 
           # 2. Prevent lib/lz4kdr from being built separately in vmlinux
