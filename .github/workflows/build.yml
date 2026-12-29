@@ -169,6 +169,36 @@ jobs:
           mk_txt = re.sub(r'\bzram\.o\b', 'zram_ir.o', mk_txt)
           mk_txt = re.sub(r'\bzram-([y\$\(])', r'zram_ir-\1', mk_txt)
           open(mk, "w").write(mk_txt)
+
+          # 6. Replace fixed CPUHP_ZCOMP_PREPARE with dynamic CPUHP_BP_PREPARE_DYN
+          #    so stock zram.ko and zram_ir.ko don't collide with -EBUSY.
+          zc = "drivers/block/zram/zcomp.c"
+          tz = open(zc).read()
+          assert "CPUHP_ZCOMP_PREPARE" in tz, "CPUHP_ZCOMP_PREPARE not found in zcomp.c"
+          tz = tz.replace('#include "zcomp.h"', '#include "zcomp.h"\nstatic int zcomp_ir_cpuhp = -1;', 1)
+          tz_new, cnt = re.subn(
+              r'(\w+)\s*=\s*cpuhp_setup_state_multi\(\s*CPUHP_ZCOMP_PREPARE\s*,\s*"block/zram:prepare"\s*,([^;]+)\);',
+              r'zcomp_ir_cpuhp = cpuhp_setup_state_multi(CPUHP_BP_PREPARE_DYN, "block/zram_ir:prepare",\2);\n\t\1 = zcomp_ir_cpuhp < 0 ? zcomp_ir_cpuhp : 0;',
+              tz,
+          )
+          if cnt == 0:
+              # Fallback if cpuhp_setup_state_multi is in a direct return statement
+              tz_new, cnt = re.subn(
+                  r'return\s+cpuhp_setup_state_multi\(\s*CPUHP_ZCOMP_PREPARE\s*,\s*"block/zram:prepare"\s*,([^;]+)\);',
+                  r'zcomp_ir_cpuhp = cpuhp_setup_state_multi(CPUHP_BP_PREPARE_DYN, "block/zram_ir:prepare",\1);\n\treturn zcomp_ir_cpuhp < 0 ? zcomp_ir_cpuhp : 0;',
+                  tz,
+              )
+          assert cnt > 0, "Could not rewrite cpuhp_setup_state_multi in zcomp.c"
+          tz = tz_new
+          tz = tz.replace("cpuhp_state_add_instance(CPUHP_ZCOMP_PREPARE,", "cpuhp_state_add_instance(zcomp_ir_cpuhp,")
+          tz = tz.replace("cpuhp_state_remove_instance(CPUHP_ZCOMP_PREPARE,", "cpuhp_state_remove_instance(zcomp_ir_cpuhp,")
+          tz = tz.replace("cpuhp_remove_multi_state(CPUHP_ZCOMP_PREPARE)", "cpuhp_remove_multi_state(zcomp_ir_cpuhp)")
+          open(zc, "w").write(tz)
+
+          td2 = open(drv).read()
+          if "CPUHP_ZCOMP_PREPARE" in td2:
+              raise RuntimeError("Unexpected CPUHP_ZCOMP_PREPARE in zram_drv.c")
+          assert "CPUHP_ZCOMP_PREPARE" not in tz, "Leftover CPUHP_ZCOMP_PREPARE in zcomp.c"
           PY
 
           grep -n "lz4kdr" drivers/block/zram/Makefile drivers/block/zram/zcomp.c
