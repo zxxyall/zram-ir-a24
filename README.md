@@ -25,9 +25,10 @@ To offset LZ4KDR's slightly larger output while keeping its speed, this module p
 - **Other A24 variants (`SM-A245M`, `SM-A245N`, or different builds):** Not yet tested; `insmod` will simply refuse to load if `vermagic` or symbol CRCs differ (won't brick).
 
 ## Install
-1. Flash `zram_ir_a24_v0.1.2-beta.zip` in **KernelSU Manager**.
-2. Do a **soft reboot** so the module registers cleanly.
-3. Tap **Action** in KernelSU Manager to enable. (Nothing runs automatically on boot.)
+1. Download `zram_ir_a24_v0.1.2-beta.zip` from [Releases](https://github.com/zxxyall/zram-ir-a24/releases) and flash it in **KernelSU Manager**.
+2. Flash `zram_ir_a24_v0.1.2-beta.zip` in **KernelSU Manager**.
+3. Do a **soft reboot** so the module registers cleanly.
+4. Tap **Action** in KernelSU Manager to enable. (Nothing runs automatically on boot.)
 
 ## Quick Check (Termux / Terminal)
 Run this to verify both compression algorithms are active:
